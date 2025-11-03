@@ -1,0 +1,67 @@
+# Environment variables and secrets (CRITICAL - NEVER COMMIT)
+.env
+.env.local
+.env.*.local
+
+# Virtual environment
+venv/
+env/
+ENV/
+.venv
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# ChromaDB database and data
+data/chroma_db/
+*.sqlite3
+*.db
+
+# Logs
+*.log
+data/logs/
+preservica_download.log
+
+# Downloaded PDFs and metadata (likely contain sensitive content)
+data/pdfs/
+data/metadata/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# Temporary files
+*.tmp
+*.bak
+*.cache
+
