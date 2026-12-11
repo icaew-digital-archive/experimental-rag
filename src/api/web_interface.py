@@ -2,6 +2,7 @@
 FastAPI Web Interface for RAG System
 """
 import logging
+import os
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Body
@@ -38,6 +39,15 @@ app.add_middleware(
 # Initialize RAG system
 rag_system = None
 config = Config()
+
+# On a shared server, set RAG_READ_ONLY=1 so nobody can wipe or change the
+# database from the web (the /ingest and /reset endpoints)
+READ_ONLY = os.getenv("RAG_READ_ONLY", "").lower() in ("1", "true", "yes")
+
+
+def refuse_if_read_only():
+    if READ_ONLY:
+        raise HTTPException(status_code=403, detail="This server is read-only")
 
 # Pydantic models
 class QueryRequest(BaseModel):
@@ -142,6 +152,7 @@ async def search_archive(
 @app.post("/ingest", response_model=IngestResponse)
 async def ingest_documents(request: IngestRequest):
     """Ingest documents into the system"""
+    refuse_if_read_only()
     try:
         stats = {}
         
@@ -183,6 +194,7 @@ async def get_system_stats():
 @app.post("/reset")
 async def reset_vector_store():
     """Reset the vector store (delete all documents)"""
+    refuse_if_read_only()
     try:
         rag_system.vector_store.reset_collection()
         return {"message": "Vector store reset successfully"}

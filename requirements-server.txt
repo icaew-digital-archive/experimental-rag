@@ -1,0 +1,14 @@
+# Slimmer set for running the web interface on a server (Python 3.12).
+# Leaves out sentence-transformers/torch (only used when there is no OpenAI key),
+# langchain and pandas (not used by the code).
+chromadb==0.4.22
+numpy==1.26.4
+openai==1.109.1
+PyMuPDF==1.23.8
+PyPDF2==3.0.1
+pdfminer.six==20221105
+pyPreservica==3.2.5
+python-dotenv==1.0.0
+fastapi==0.108.0
+uvicorn==0.25.0
+pydantic==2.5.2

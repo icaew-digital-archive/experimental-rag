@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 import chromadb
 from chromadb.config import Settings
-from sentence_transformers import SentenceTransformer
 import openai
 from config import Config
 
@@ -48,7 +47,9 @@ class VectorStore:
                 self.embedding_model = "openai"
                 logger.info("Using OpenAI embeddings")
             else:
-                # Fallback to sentence transformers
+                # Fallback to sentence transformers (a large library, so only
+                # imported when there is no OpenAI key)
+                from sentence_transformers import SentenceTransformer
                 self.embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
                 logger.info("Using SentenceTransformer embeddings")
         except Exception as e:
