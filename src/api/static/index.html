@@ -118,6 +118,24 @@
     border-left: 3px solid var(--border); border-radius: 0 6px 6px 0; color: var(--text-2);
   }
 
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 4px 0 12px; font-size: 14px; color: var(--text-2); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--surface); }
+  .seg label { padding: 5px 12px; cursor: pointer; }
+  .seg input { display: none; }
+  .seg input:checked + span { color: var(--accent); font-weight: 600; }
+  .seg label:has(input:checked) { background: var(--accent-soft); }
+  .controls select, .controls input[type=number] {
+    font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px;
+  }
+  .controls input[type=number] { width: 5.2em; }
+  .filters { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .filters[hidden] { display: none; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
+  .badge.full { background: var(--accent-soft); color: var(--accent); }
+  .badge.cat { background: var(--surface-2); color: var(--muted); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .source .when { font-size: 13px; color: var(--muted); }
   .status { margin-top: 24px; color: var(--text-2); display: flex; align-items: center; gap: 10px; }
   .spinner {
     width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border);
@@ -138,19 +156,35 @@
 <div class="wrap">
   <header>
     <h1>Digital Archive Search</h1>
-    <p>Ask a question about documents in the digital archive. Answers are drawn only from the indexed documents, with sources.</p>
+    <p>Ask a question about the public material in the digital archive. It searches the archive's metadata, reads the best-matching documents, and answers with sources.</p>
     <div class="meta" id="meta"></div>
   </header>
 
   <form id="queryForm">
-    <input type="text" id="query" placeholder="e.g. Who designed Chartered Accountants' Hall?" autocomplete="off" required>
+    <input type="text" id="query" placeholder="Ask a question about the archive…" autocomplete="off" required>
     <button type="submit" id="go">Ask</button>
   </form>
-  <div class="examples" id="examples">
+  <div class="examples" id="examples" style="margin-bottom:12px">
     <span>Try:</span>
-    <button type="button">Tell me about Chartered Accountants' Hall</button>
-    <button type="button">What advice does Vital give on exam revision?</button>
-    <button type="button">What is the ACA qualification?</button>
+    <button type="button">How did business confidence change during the 2008 financial crisis?</button>
+    <button type="button">What did ICAEW tell the government about Making Tax Digital?</button>
+    <button type="button">How did ICAEW support members during the coronavirus pandemic?</button>
+    <button type="button">What was ICAEW's position on adopting IFRS in the UK?</button>
+    <button type="button">What does ICAEW's 1880 Royal Charter say?</button>
+  </div>
+
+  <div class="controls">
+    <span class="seg" role="radiogroup" aria-label="Search scope">
+      <label><input type="radio" name="mode" value="archive" checked><span>Whole archive</span></label>
+      <label><input type="radio" name="mode" value="documents"><span>Downloaded documents only</span></label>
+    </span>
+    <span class="filters" id="filters">
+      <select id="ctype" aria-label="Content type"><option value="">All content types</option></select>
+      <span>Years</span>
+      <input type="number" id="yfrom" placeholder="from" aria-label="From year">
+      <span>–</span>
+      <input type="number" id="yto" placeholder="to" aria-label="To year">
+    </span>
   </div>
 
   <div id="results" aria-live="polite"></div>
@@ -180,6 +214,15 @@ function cleanExcerpt(text, max = 320) {
   return t;
 }
 
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function fmtDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  if (!m) return iso || '';
+  // Year-only dates are stored as 1 January
+  return (m[2] === '01' && m[3] === '01') ? m[1] : (+m[3]) + ' ' + MONTHS[+m[2] - 1] + ' ' + m[1];
+}
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+
 function buildSources(data) {
   // One entry per document: cited ones first (in citation order), then the others
   const docs = new Map();
@@ -194,11 +237,21 @@ function buildSources(data) {
         description: (m.description || '').replace(/\s*\(AI generated description\)\s*$/i, ''),
         passages: [],
         number: null,
+        date: '', type: '', unchecked: false,
       });
     }
-    const ex = cleanExcerpt(r.document);
-    if (ex) docs.get(ref).passages.push(ex);
+    const d = docs.get(ref);
+    if (m.source === 'catalogue') {
+      d.date = m.date || ''; d.type = m.content_type || '';
+      d.unchecked = !!(m.ai_description && !m.checked);
+      d.catalogue = true;
+    } else {
+      const ex = cleanExcerpt(r.document);
+      if (ex) d.passages.push(ex);
+    }
   });
+  const full = new Set(data.full_text_refs || []);
+  docs.forEach(d => { d.fullText = full.has(d.ref) || (!d.catalogue && d.passages.length > 0); d.readNow = (data.read_now || []).includes(d.ref); });
   (data.cited_sources || []).forEach(c => { if (docs.has(c.asset_ref)) docs.get(c.asset_ref).number = c.number; });
   return [...docs.values()].sort((a, b) => (a.number ?? 999) - (b.number ?? 999));
 }
@@ -224,7 +277,11 @@ function render(data) {
         '<div class="num' + (d.number ? '' : ' uncited') + '" title="' + (d.number ? 'Cited as [' + d.number + ']' : 'Not cited in the answer') + '">' + (d.number || '–') + '</div>' +
         '<div>' +
           '<h3><a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(d.title) + '</a></h3>' +
+          ((d.date || d.type) ? '<div class="when">' + esc([fmtDate(d.date), d.type].filter(Boolean).join(' · ')) + '</div>' : '') +
           '<a class="open" href="' + esc(d.url) + '" target="_blank" rel="noopener">Open in Preservica ↗</a>' +
+          (d.fullText ? '<span class="badge full" title="The document\'s text was searched">' + (d.readNow ? 'Read just now' : 'Full text') + '</span>'
+                      : '<span class="badge cat" title="Only the metadata (title, description, subjects) was used">Metadata only</span>') +
+          (d.unchecked ? '<span class="badge warn" title="AI-generated description not yet checked by staff">Unchecked description</span>' : '') +
           (d.number ? '' : ' <span class="tag">· matched, not cited</span>') +
           (d.description ? '<p class="desc">' + esc(d.description) + '</p>' : '') +
           (n ? '<details class="passages"><summary>' + n + ' matching passage' + (n > 1 ? 's' : '') + '</summary>' +
@@ -236,7 +293,9 @@ function render(data) {
 
   if (!html) html = '<p class="status">No matching documents were found.</p>';
   html += '<footer>' + [
-    data.context_used ? data.context_used + ' passages used' : '',
+    data.read_now?.length ? data.read_now.length + ' document' + (data.read_now.length > 1 ? 's' : '') + ' read just now' : '',
+    data.read_failed?.length ? data.read_failed.length + ' could not be read (no PDF or too large)' : '',
+    data.context_used ? data.context_used + ' sources and passages used' : '',
     data.model_used ? 'Model: ' + esc(data.model_used) : ''
   ].filter(Boolean).join(' · ') + '</footer>';
   $('results').innerHTML = html;
@@ -244,12 +303,20 @@ function render(data) {
 
 async function ask(query) {
   $('go').disabled = true;
-  $('results').innerHTML = '<div class="status"><div class="spinner"></div>Searching the archive and writing an answer…</div>';
+  $('results').innerHTML = '<div class="status"><div class="spinner"></div>' +
+    (mode() === 'archive' ? 'Searching the metadata and reading the best matches… (documents not read before can take up to a minute)'
+                          : 'Searching downloaded documents and writing an answer…') + '</div>';
+  const body = { query, mode: mode() };
+  if (mode() === 'archive') {
+    if ($('ctype').value) body.content_type = $('ctype').value;
+    if ($('yfrom').value) body.year_from = +$('yfrom').value;
+    if ($('yto').value) body.year_to = +$('yto').value;
+  }
   try {
     const res = await fetch('/query', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query })
+      body: JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
@@ -266,9 +333,19 @@ $('examples').addEventListener('click', e => {
   if (e.target.tagName === 'BUTTON') { $('query').value = e.target.textContent; ask(e.target.textContent); }
 });
 
+document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => { $('filters').hidden = mode() !== 'archive'; }));
+
 fetch('/stats').then(r => r.json()).then(d => {
-  const n = d.vector_store?.total_documents || 0;
-  $('meta').textContent = n.toLocaleString() + ' passages indexed' + (d.llm_available ? '' : ' · AI answers unavailable');
+  const n = d.vector_store?.total_documents || 0, c = d.metadata_records || 0;
+  $('meta').textContent = c.toLocaleString() + ' public metadata records · ' + n.toLocaleString() + ' full-text passages' + (d.llm_available ? '' : ' · AI answers unavailable');
+}).catch(() => {});
+
+fetch('/metadata/facets').then(r => r.json()).then(f => {
+  (f.content_types || []).forEach(([t, n]) => {
+    if (t === 'No content type') return;
+    const o = document.createElement('option'); o.value = t; o.textContent = t + ' (' + n.toLocaleString() + ')'; $('ctype').appendChild(o);
+  });
+  if (f.year_min) { $('yfrom').placeholder = f.year_min; $('yto').placeholder = f.year_max; $('yfrom').min = $('yto').min = f.year_min; $('yfrom').max = $('yto').max = f.year_max; }
 }).catch(() => {});
 </script>
 </body>

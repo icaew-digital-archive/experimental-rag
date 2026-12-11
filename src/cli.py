@@ -171,6 +171,17 @@ def interactive_command(args):
     
     print("\nGoodbye!")
 
+def build_catalogue_command(args):
+    """Build or refresh the metadata index of public assets from Preservica's search index"""
+    rag_system = setup_rag_system()
+    exclude = set(args.exclude_folders) if args.exclude_folders else None
+    stats = rag_system.catalogue.build(exclude) if exclude else rag_system.catalogue.build()
+    print(f"\nMetadata index up to date:")
+    print(f"  Public assets in the main area: {stats['assets']:,}")
+    print(f"  New or changed entries embedded: {stats['embedded']:,}")
+    print(f"  Removed (no longer public or deleted): {stats['removed']:,}")
+    print(f"  Records in the metadata index: {stats['total']:,}")
+
 def main():
     """Main CLI entry point"""
     parser = argparse.ArgumentParser(
@@ -191,6 +202,13 @@ def main():
     metadata_group.add_argument('--asset-refs', nargs='+', help='Asset references to ingest')
     metadata_group.add_argument('--asset-file', help='File containing asset references (one per line)')
     metadata_parser.set_defaults(func=ingest_metadata_command)
+    
+    # Catalogue command
+    catalogue_parser = subparsers.add_parser(
+        'build-metadata', help="Build or refresh the metadata index of public assets from Preservica's search index")
+    catalogue_parser.add_argument('--exclude-folders', nargs='+',
+                                  help='Folder references to leave out (default: the Admin area)')
+    catalogue_parser.set_defaults(func=build_catalogue_command)
     
     # Query command
     query_parser = subparsers.add_parser('query', help='Query the archive')

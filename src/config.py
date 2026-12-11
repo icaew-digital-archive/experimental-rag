@@ -3,17 +3,32 @@ RAG System Configuration
 """
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 
-# Load environment variables
-load_dotenv()
+# Load environment variables from the project's .env, whatever folder we're run from
+_ENV_FILE = Path(__file__).parent.parent / ".env"
+load_dotenv(_ENV_FILE)
+# Read the file directly too: Linux sets its own USERNAME variable, which would
+# otherwise take priority over the Preservica username in .env
+_FILE = dotenv_values(_ENV_FILE)
+
+
+def _setting(*names):
+    for name in names:
+        if _FILE.get(name):
+            return _FILE[name]
+    for name in names:
+        if name != 'USERNAME' and os.getenv(name):
+            return os.getenv(name)
+    return None
+
 
 class Config:
     # Preservica Configuration
-    PRESERVICA_USERNAME = os.getenv('PRESERVICA_USERNAME') or os.getenv('USERNAME')
-    PRESERVICA_PASSWORD = os.getenv('PRESERVICA_PASSWORD') or os.getenv('PASSWORD')
-    PRESERVICA_TENANT = os.getenv('PRESERVICA_TENANT') or os.getenv('TENANT')
-    PRESERVICA_SERVER = os.getenv('PRESERVICA_SERVER') or os.getenv('SERVER')
+    PRESERVICA_USERNAME = _setting('PRESERVICA_USERNAME', 'USERNAME')
+    PRESERVICA_PASSWORD = _setting('PRESERVICA_PASSWORD', 'PASSWORD')
+    PRESERVICA_TENANT = _setting('PRESERVICA_TENANT', 'TENANT')
+    PRESERVICA_SERVER = _setting('PRESERVICA_SERVER', 'SERVER')
     
     # OpenAI Configuration
     OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')

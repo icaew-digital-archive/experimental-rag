@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import uvicorn
 
@@ -44,6 +45,12 @@ class QueryRequest(BaseModel):
     n_results: int = 5
     generate_response: bool = True
     source_filter: Optional[str] = None
+    # "archive": search the metadata of public assets and read the best matches;
+    # "documents": search only the documents already in the full-text collection
+    mode: str = "archive"
+    year_from: Optional[int] = None
+    year_to: Optional[int] = None
+    content_type: Optional[str] = None
 
 class QueryResponse(BaseModel):
     query: str
@@ -56,6 +63,9 @@ class QueryResponse(BaseModel):
     response_html: Optional[str] = None
     cited_sources: Optional[List[Dict[str, Any]]] = None
     quality_metrics: Optional[Dict[str, Any]] = None
+    full_text_refs: Optional[List[str]] = None
+    read_now: Optional[List[str]] = None
+    read_failed: Optional[List[str]] = None
 
 class IngestRequest(BaseModel):
     pdf_directory: Optional[str] = None
@@ -69,6 +79,7 @@ class IngestResponse(BaseModel):
 class SystemStats(BaseModel):
     vector_store: Dict[str, Any]
     llm_available: bool
+    metadata_records: int = 0
     config: Dict[str, Any]
 
 # Startup event
@@ -95,16 +106,24 @@ async def root():
 async def query_archive(request: QueryRequest):
     """Query the archive using natural language"""
     try:
-        result = rag_system.query(
-            query=request.query,
-            n_results=request.n_results,
-            generate_response=request.generate_response,
-            source_filter=request.source_filter
-        )
+        if request.mode == "archive":
+            result = await run_in_threadpool(
+                rag_system.query_archive, request.query,
+                year_from=request.year_from, year_to=request.year_to,
+                content_type=request.content_type or None)
+        else:
+            result = await run_in_threadpool(
+                rag_system.query, query=request.query, n_results=request.n_results,
+                generate_response=request.generate_response, source_filter=request.source_filter)
         return QueryResponse(**result)
     except Exception as e:
         logger.error(f"Query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/metadata/facets")
+async def metadata_facets():
+    """Content types and year range in the metadata, for the page's filters"""
+    return await run_in_threadpool(rag_system.catalogue.facets)
 
 @app.get("/search")
 async def search_archive(

@@ -12,6 +12,7 @@ from config import Config
 from pdf_processor.pdf_extractor import PDFProcessor
 from metadata_processor.metadata_extractor import MetadataProcessor
 from vector_store.chroma_manager import VectorStore
+from catalogue.catalogue import Catalogue
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ class RAGSystem:
         self.pdf_processor = PDFProcessor()
         self.metadata_processor = MetadataProcessor()
         self.vector_store = VectorStore()
+        self.catalogue = None
         self._initialize_llm()
     
     def _initialize_llm(self):
@@ -39,6 +41,7 @@ class RAGSystem:
         """Initialize the vector store"""
         try:
             self.vector_store.create_collection(collection_name)
+            self.catalogue = Catalogue(self.vector_store)
             logger.info("Vector store setup complete")
         except Exception as e:
             logger.error(f"Failed to setup vector store: {e}")
@@ -264,6 +267,8 @@ RESPONSE FORMAT:
 - Then give the supporting detail as a short Markdown bullet list, one point per bullet, with a short **bold** lead-in where it helps
 - Use short direct quotes from the context when they add something
 - Mention dates and the name of the publication when the context gives them, so the reader knows how current the information is
+- The context can hold two kinds of source for the same label: a METADATA RECORD (the archive's title, description and subjects for a whole document) and FULL-TEXT EXCERPTS (passages from the document itself). Use excerpts for detail; use metadata records to say what the archive holds
+- If the question asks what the archive holds on a topic, list the relevant items with their dates
 - Use only the [S1] style labels for citations: no file names, URLs or "(insert link)" placeholders
 - If the context is insufficient, clearly state what information is missing
 
@@ -385,7 +390,13 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
             # Label each excerpt with its document's number and title; excerpts
             # from the same document share a label
             title = metadata.get('title') or metadata.get('file_name') or 'Untitled document'
-            source_info = f"[S{label}] {title}"
+            if metadata.get('source') == 'catalogue':
+                note = ''
+                if metadata.get('ai_description') and not metadata.get('checked'):
+                    note = '; description AI-generated, not yet checked by staff'
+                source_info = f"[S{label}] {title} (METADATA RECORD{note})"
+            else:
+                source_info = f"[S{label}] {title} (FULL-TEXT EXCERPT)"
             
             # Check if adding this would exceed max length
             if current_length + len(doc_text) + len(source_info) > max_length:
@@ -612,12 +623,98 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
         
         return result
     
+    # ── Whole-archive search: catalogue first, then read the best matches ──
+
+    def has_full_text(self, asset_ref: str) -> bool:
+        got = self.vector_store.collection.get(where={'asset_ref': asset_ref}, limit=1, include=[])
+        return bool(got['ids'])
+
+    def add_downloaded_pdf(self, pdf_path: Path, record: Dict[str, Any]) -> int:
+        """Extract, chunk and embed one downloaded PDF, labelled with its catalogue record."""
+        doc = self.pdf_processor.process_pdf(pdf_path, self.config.CHUNK_SIZE, self.config.CHUNK_OVERLAP)
+        if not doc['success'] or not doc['chunks']:
+            return 0
+        doc.update({
+            'asset_ref': record['asset_ref'],
+            'preservica_url': record.get('preservica_url', ''),
+            'title': record.get('title', ''),
+            'description': record.get('description', ''),
+            'security_tag': record.get('security_tag', ''),
+            'created_date': record.get('date', ''),
+        })
+        self.vector_store.add_documents([doc])
+        return len(doc['chunks'])
+
+    def query_archive(self, query: str, n_catalogue: int = 8, n_read: int = 3,
+                      year_from: Optional[int] = None, year_to: Optional[int] = None,
+                      content_type: Optional[str] = None) -> Dict[str, Any]:
+        """Search the catalogue of public assets, download and read the top few PDFs
+        that aren't in the full-text collection yet, then answer from both."""
+        if not self.catalogue or not self.catalogue.count():
+            raise RuntimeError("The metadata index is empty. Build it first: python src/cli.py build-metadata")
+
+        conditions = []
+        if year_from:
+            conditions.append({'year': {'$gte': int(year_from)}})
+        if year_to:
+            conditions.append({'year': {'$lte': int(year_to)}})
+        if content_type:
+            conditions.append({'content_type': content_type})
+        where = conditions[0] if len(conditions) == 1 else ({'$and': conditions} if conditions else None)
+
+        records = self.catalogue.search(query, n_catalogue, where)
+
+        # Read the best-matching PDFs we don't have yet
+        read_now, read_failed = [], []
+        for r in records:
+            if len(read_now) + len(read_failed) >= n_read:
+                break
+            m = r['metadata']
+            if 'pdf' not in (m.get('format') or '') or self.has_full_text(m['asset_ref']):
+                continue
+            try:
+                path = self.catalogue.download_pdf(m['asset_ref'], self.config.PDF_STORAGE_DIR)
+                chunks = self.add_downloaded_pdf(path, m) if path else 0
+                (read_now if chunks else read_failed).append(m['asset_ref'])
+                logger.info(f"Read {m['asset_ref']}: {chunks} chunks")
+            except Exception as e:
+                logger.error(f"Could not read {m['asset_ref']}: {e}")
+                read_failed.append(m['asset_ref'])
+
+        # Full-text passages, only from the matched (public) assets
+        refs = [r['metadata']['asset_ref'] for r in records]
+        full_text_refs = [ref for ref in refs if self.has_full_text(ref)]
+        passages = []
+        if full_text_refs:
+            where_ft = ({'asset_ref': full_text_refs[0]} if len(full_text_refs) == 1
+                        else {'asset_ref': {'$in': full_text_refs}})
+            passages = self.vector_store.search(query, 8, where_ft)['results']
+            for p in passages:
+                p['preservica_link'] = p['metadata'].get('preservica_url', '')
+
+        # Catalogue records first, so source numbers follow the catalogue ranking
+        context = records + passages
+        result = {
+            'query': query,
+            'search_results': context,
+            'total_search_results': len(context),
+            'full_text_refs': full_text_refs,
+            'read_now': read_now,
+            'read_failed': read_failed,
+        }
+        if self.llm_available and context:
+            result.update(self.generate_response(query, context, max_context_length=16000))
+            result['search_results'] = context
+            result['total_search_results'] = len(context)
+        return result
+
     def get_system_stats(self) -> Dict[str, Any]:
         """Get system statistics"""
         vector_stats = self.vector_store.get_collection_stats()
         
         return {
             'vector_store': vector_stats,
+            'metadata_records': self.catalogue.count() if self.catalogue else 0,
             'llm_available': self.llm_available,
             'config': {
                 'chunk_size': self.config.CHUNK_SIZE,

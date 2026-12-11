@@ -39,6 +39,22 @@ python src/enhanced_preservica_downloader.py --folder <folder_id> <download_fold
 --metadata-only          # Download metadata only
 ```
 
+### Whole-archive search (metadata)
+```bash
+# Build or refresh the metadata index: one record per public asset in the main area
+# (Admin excluded), read from Preservica's search index in a few minutes
+python src/cli.py build-metadata
+```
+The web page's "Whole archive" mode searches this metadata (titles, descriptions,
+subjects, creators, dates), then downloads and reads the top 3 matching PDFs that
+aren't in the full-text collection yet, and answers from both. Downloaded documents
+stay in the collection, so later questions reuse them. Only assets with the
+`public` security tag are indexed or downloaded (checked again before each
+download). Re-run `build-metadata` to pick up new assets and metadata changes; it
+only re-embeds records that changed and removes assets that are no longer public.
+
+"Downloaded documents only" mode searches just the full-text collection, as before.
+
 ### Ingest Documents
 ```bash
 # Ingest PDFs
