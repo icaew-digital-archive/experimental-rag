@@ -2,7 +2,9 @@
 RAG System Core Module
 Main RAG implementation combining all components
 """
+import html
 import logging
+import re
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 import openai
@@ -253,14 +255,16 @@ GROUNDING RULES:
 1. ONLY use information that is explicitly provided in the context below
 2. NEVER add information from your training data or general knowledge
 3. If the context doesn't contain enough information to answer the question, say "I cannot find sufficient information in the provided documents to answer this question"
-4. Always cite specific sources using "(insert link)" placeholders
+4. Cite the source of every fact with its label, e.g. [S1], placed straight after the fact. Cite several sources as [S1][S3]
 5. If you're uncertain about any information, explicitly state your uncertainty
 
 RESPONSE FORMAT:
 - Base your answer ONLY on the provided context
-- Use direct quotes from the context when possible
-- When referencing sources, use the exact placeholder "(insert link)" for each source
-- Do NOT use any other format like [Source 1: pdf - filename.pdf] or similar
+- Start with a one or two sentence direct answer to the question
+- Then give the supporting detail as a short Markdown bullet list, one point per bullet, with a short **bold** lead-in where it helps
+- Use short direct quotes from the context when they add something
+- Mention dates and the name of the publication when the context gives them, so the reader knows how current the information is
+- Use only the [S1] style labels for citations: no file names, URLs or "(insert link)" placeholders
 - If the context is insufficient, clearly state what information is missing
 
 Remember: It's better to say "I don't know" than to provide incorrect information."""
@@ -270,8 +274,9 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
                         "content": f"Context:\n{context_text}\n\nQuestion: {query}"
                     }
                 ],
-                max_tokens=1000,
-                temperature=0.1  # Lower temperature for more consistent, grounded responses
+                # Newer models only accept max_completion_tokens (which also covers
+                # their internal reasoning) and the default temperature
+                max_completion_tokens=4000,
             )
             
             logger.info(f"OpenAI API call completed successfully")
@@ -322,12 +327,12 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
                 logger.error(f"Error in response validation: {e}")
                 validation_result = {'is_grounded': True, 'confidence_score': 1.0, 'warnings': [], 'suggestions': []}
             
-            # Replace (insert link) placeholders with actual Preservica links
+            # Turn the Markdown answer into HTML, with [S1] citations linked to Preservica
             try:
-                response_text = self._replace_link_placeholders(response_text, context_results)
+                response_html, cited_sources = self._render_response(response_text, context_results)
             except Exception as e:
-                logger.error(f"Error in link replacement: {e}")
-                # Continue with original response text
+                logger.error(f"Error rendering response: {e}")
+                response_html, cited_sources = '<p>' + html.escape(response_text) + '</p>', []
             
             # Extract Preservica links from context
             preservica_links = []
@@ -342,6 +347,8 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
             return {
                 'query': query,
                 'response': response_text,
+                'response_html': response_html,
+                'cited_sources': cited_sources,
                 'search_results': context_results,
                 'total_search_results': len(context_results),
                 'context_used': len(context_results),
@@ -370,17 +377,15 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
         context_parts = []
         current_length = 0
         
-        for i, result in enumerate(results):
+        labels, _ = self._number_sources(results)
+        for result, label in zip(results, labels):
             doc_text = result['document']
             metadata = result['metadata']
             
-            # Add source information
-            source_info = f"[Source {i+1}: {metadata.get('source', 'unknown')}"
-            if metadata.get('source') == 'pdf':
-                source_info += f" - {metadata.get('file_name', 'unknown file')}"
-            elif metadata.get('source') == 'metadata':
-                source_info += f" - {metadata.get('title', 'unknown asset')}"
-            source_info += "]"
+            # Label each excerpt with its document's number and title; excerpts
+            # from the same document share a label
+            title = metadata.get('title') or metadata.get('file_name') or 'Untitled document'
+            source_info = f"[S{label}] {title}"
             
             # Check if adding this would exceed max length
             if current_length + len(doc_text) + len(source_info) > max_length:
@@ -413,7 +418,7 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
             validation_result['suggestions'].append("Response contains uncertainty indicators - this is good for preventing hallucinations")
         
         # Check for source citations
-        has_citations = "(insert link)" in response_text or "Source" in response_text
+        has_citations = bool(re.search(r'\[S\d+\]', response_text))
         if not has_citations and len(context_results) > 0:
             validation_result['warnings'].append("Response lacks source citations")
             validation_result['confidence_score'] *= 0.8
@@ -476,35 +481,117 @@ Remember: It's better to say "I don't know" than to provide incorrect informatio
         
         return quality_result
     
-    def _replace_link_placeholders(self, response_text: str, context_results: List[Dict[str, Any]]) -> str:
-        """Replace (insert link) placeholders with actual Preservica links"""
-        if not context_results:
-            return response_text
-        
-        # Create a mapping of file names to Preservica URLs
-        link_mapping = {}
-        for result in context_results:
+    @staticmethod
+    def _source_key(metadata: Dict[str, Any]) -> str:
+        return metadata.get('asset_ref') or metadata.get('file_name') or metadata.get('title') or ''
+
+    @staticmethod
+    def _source_url(metadata: Dict[str, Any]) -> str:
+        if metadata.get('preservica_url'):
+            return metadata['preservica_url']
+        ref = metadata.get('asset_ref') or (metadata.get('file_name') or '').rsplit('.', 1)[0]
+        return f'https://icaew.access.preservica.com/portal/asset/sdb%3AIO%7C{ref}' if ref else ''
+
+    def _number_sources(self, results: List[Dict[str, Any]]):
+        """Give each distinct document a number (1, 2, ...) in order of first appearance.
+        Returns the number for each result, and the list of documents."""
+        numbers, sources = {}, []
+        labels = []
+        for result in results:
             metadata = result.get('metadata', {})
-            file_name = metadata.get('file_name', '')
-            preservica_url = metadata.get('preservica_url', '')
-            if file_name and preservica_url:
-                link_mapping[file_name] = preservica_url
-        
-        # Replace various link placeholders with actual links
-        for file_name, url in link_mapping.items():
-            # Handle different placeholder formats
-            placeholders = [
-                "(insert link)",
-                "(Insert Preservica link here)",
-                "(insert link here)",
-                "(Insert link here)"
-            ]
-            
-            link_text = f'<a href="{url}" target="_blank">{file_name}</a>'
-            for placeholder in placeholders:
-                response_text = response_text.replace(placeholder, link_text)
-        
-        return response_text
+            key = self._source_key(metadata)
+            if key not in numbers:
+                numbers[key] = len(sources) + 1
+                sources.append({
+                    'number': numbers[key],
+                    'title': metadata.get('title') or metadata.get('file_name') or 'Untitled document',
+                    'url': self._source_url(metadata),
+                    'asset_ref': metadata.get('asset_ref', ''),
+                })
+            labels.append(numbers[key])
+        return labels, sources
+
+    @staticmethod
+    def _inline_markdown(text: str) -> str:
+        """Bold and italics on text that has already been HTML-escaped."""
+        text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
+        text = re.sub(r'(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])', r'<em>\1</em>', text)
+        return text
+
+    def _markdown_to_html(self, text: str) -> str:
+        """Small Markdown converter for model answers: paragraphs, headings,
+        bullet and numbered lists, bold and italics. Everything is escaped first."""
+        out, para, list_tag = [], [], None
+
+        def close_para():
+            if para:
+                out.append('<p>' + self._inline_markdown(' '.join(para)) + '</p>')
+                para.clear()
+
+        def close_list():
+            nonlocal list_tag
+            if list_tag:
+                out.append(f'</{list_tag}>')
+                list_tag = None
+
+        for raw in text.splitlines():
+            line = html.escape(raw.strip(), quote=False)
+            bullet = re.match(r'^[-*\u2022]\s+(.*)', line)
+            numbered = re.match(r'^\d+[.)]\s+(.*)', line)
+            heading = re.match(r'^(#{1,6})\s+(.*)', line)
+            if not line:
+                close_para()
+                close_list()
+            elif heading:
+                close_para()
+                close_list()
+                out.append('<h4>' + self._inline_markdown(heading.group(2)) + '</h4>')
+            elif bullet or numbered:
+                close_para()
+                tag = 'ul' if bullet else 'ol'
+                if list_tag != tag:
+                    close_list()
+                    out.append(f'<{tag}>')
+                    list_tag = tag
+                out.append('<li>' + self._inline_markdown((bullet or numbered).group(1)) + '</li>')
+            elif list_tag and out[-1].endswith('</li>'):
+                # continuation of the previous list item
+                out[-1] = out[-1][:-5] + ' ' + self._inline_markdown(line) + '</li>'
+            else:
+                para.append(line)
+        close_para()
+        close_list()
+        return '\n'.join(out)
+
+    def _render_response(self, response_text: str, context_results: List[Dict[str, Any]]):
+        """Convert the answer to HTML and replace [S1] labels with numbered links.
+        Returns the HTML and the sources actually cited, in citation order."""
+        _, sources = self._number_sources(context_results)
+        by_number = {src['number']: src for src in sources}
+        cited, order = [], {}
+
+        def cite(match):
+            num = int(match.group(1))
+            src = by_number.get(num)
+            if not src:
+                return ''  # label the model made up: drop it
+            if num not in order:
+                order[num] = len(order) + 1
+                cited.append(dict(src, number=order[num]))
+            n = order[num]
+            title = html.escape(src['title'])
+            return (f'<sup class="cite"><a href="{html.escape(src["url"])}" target="_blank" '
+                    f'title="{title}">[{n}]</a></sup>')
+
+        body = self._markdown_to_html(response_text)
+        # [S1], [S1, S3], [S1; S3] and runs like [S1][S3]
+        body = re.sub(r'\[(S\d+(?:\s*[,;]\s*S?\d+)*)\]',
+                      lambda m: ''.join(cite(re.match(r'(\d+)', x.strip().lstrip('S')))
+                                        for x in re.split(r'[,;]', m.group(1))),
+                      body)
+        body = re.sub(r'\s+(<sup class="cite">)', r'\1', body)
+        # The web page lists the cited documents itself, using cited_sources
+        return body, cited
     
     def query(self, query: str, n_results: int = 5, generate_response: bool = True, 
               source_filter: Optional[str] = None) -> Dict[str, Any]:

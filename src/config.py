@@ -29,7 +29,7 @@ class Config:
     CHUNK_SIZE = 1000
     CHUNK_OVERLAP = 200
     EMBEDDING_MODEL = "text-embedding-3-small"
-    LLM_MODEL = "gpt-3.5-turbo"
+    LLM_MODEL = "gpt-6.2-sol"
     
     # Create directories if they don't exist
     def __init__(self):
