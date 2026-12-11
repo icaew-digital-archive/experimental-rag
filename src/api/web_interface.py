@@ -8,7 +8,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import Request
+import asyncio
+import hashlib
+import hmac
+import time
+from urllib.parse import parse_qs
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import uvicorn
@@ -27,14 +33,16 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Open CORS only when there is no sign-in: with a session cookie, letting any
+# website call the API would let other sites act as a signed-in visitor
+if not os.getenv("SITE_PASSWORD"):
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # Initialize RAG system
 rag_system = None
@@ -43,6 +51,79 @@ config = Config()
 # On a shared server, set RAG_READ_ONLY=1 so nobody can wipe or change the
 # database from the web (the /ingest and /reset endpoints)
 READ_ONLY = os.getenv("RAG_READ_ONLY", "").lower() in ("1", "true", "yes")
+
+
+# Password-only sign-in, switched on by setting SITE_PASSWORD (e.g. on the server).
+# Without it the app is open, as when run locally.
+SITE_PASSWORD = os.getenv("SITE_PASSWORD", "")
+SESSION_COOKIE = "archive_session"
+SESSION_DAYS = 30
+OPEN_PATHS = {"/login", "/health"}
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _session_key() -> bytes:
+    # Derived from the password, so changing the password signs everyone out
+    return hashlib.sha256(("archive-session:" + SITE_PASSWORD).encode()).digest()
+
+
+def make_session() -> str:
+    expires = str(int(time.time()) + SESSION_DAYS * 86400)
+    sig = hmac.new(_session_key(), expires.encode(), hashlib.sha256).hexdigest()
+    return f"{expires}.{sig}"
+
+
+def valid_session(value: str) -> bool:
+    try:
+        expires, sig = value.split(".", 1)
+        good = hmac.new(_session_key(), expires.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, good) and int(expires) > time.time()
+    except Exception:
+        return False
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    if not SITE_PASSWORD or request.url.path in OPEN_PATHS:
+        return await call_next(request)
+    if valid_session(request.cookies.get(SESSION_COOKIE, "")):
+        return await call_next(request)
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/login", status_code=303)
+    return JSONResponse({"detail": "Sign in required"}, status_code=401)
+
+
+def login_page(error: str = "") -> HTMLResponse:
+    html = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+    if error:
+        html = html.replace("<!--ERROR-->", f'<p class="error">{error}</p>')
+    return HTMLResponse(html, status_code=401 if error else 200)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_form():
+    return login_page()
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    password = (form.get("password") or [""])[0]
+    if not SITE_PASSWORD or not hmac.compare_digest(password.encode(), SITE_PASSWORD.encode()):
+        await asyncio.sleep(1.5)  # slow down guessing
+        return login_page("That password isn't right.")
+    response = RedirectResponse("/", status_code=303)
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(SESSION_COOKIE, make_session(), max_age=SESSION_DAYS * 86400,
+                        httponly=True, secure=https, samesite="lax")
+    return response
+
+
+@app.get("/logout")
+async def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
 
 
 def refuse_if_read_only():

@@ -59,11 +59,16 @@
     background: var(--accent); color: var(--accent-ink); border: 0; border-radius: var(--radius);
   }
   button:disabled { opacity: 0.6; cursor: default; }
-  .examples { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--muted); align-items: center; }
+  .examples { font-size: 13px; color: var(--muted); }
   .examples button {
     padding: 4px 10px; font-size: 13px; font-weight: 400; background: var(--surface);
     color: var(--text-2); border: 1px solid var(--border); border-radius: 999px;
   }
+  .examples { display: grid; gap: 8px; margin-bottom: 14px; }
+  .ex-row { display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: start; }
+  .ex-row .row-label { padding-top: 5px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  @media (max-width: 560px) { .ex-row { grid-template-columns: 1fr; gap: 4px; } }
   .examples button:hover { border-color: var(--accent); color: var(--accent); }
 
   .card {
@@ -119,11 +124,6 @@
   }
 
   .controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 4px 0 12px; font-size: 14px; color: var(--text-2); }
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--surface); }
-  .seg label { padding: 5px 12px; cursor: pointer; }
-  .seg input { display: none; }
-  .seg input:checked + span { color: var(--accent); font-weight: 600; }
-  .seg label:has(input:checked) { background: var(--accent-soft); }
   .controls select, .controls input[type=number] {
     font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
     border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px;
@@ -164,20 +164,24 @@
     <input type="text" id="query" placeholder="Ask a question about the archive…" autocomplete="off" required>
     <button type="submit" id="go">Ask</button>
   </form>
-  <div class="examples" id="examples" style="margin-bottom:12px">
-    <span>Try:</span>
-    <button type="button">How did business confidence change during the 2008 financial crisis?</button>
-    <button type="button">What did ICAEW tell the government about Making Tax Digital?</button>
-    <button type="button">How did ICAEW support members during the coronavirus pandemic?</button>
-    <button type="button">What was ICAEW's position on adopting IFRS in the UK?</button>
-    <button type="button">What does ICAEW's 1880 Royal Charter say?</button>
+  <div class="examples" id="examples">
+    <div class="ex-row"><span class="row-label">Try</span><div class="chips">
+      <button type="button">How did business confidence change during the 2008 financial crisis?</button>
+      <button type="button">What did ICAEW tell the government about Making Tax Digital?</button>
+      <button type="button">How did ICAEW support members during the coronavirus pandemic?</button>
+      <button type="button">What was ICAEW's position on adopting IFRS in the UK?</button>
+    </div></div>
+    <div class="ex-row"><span class="row-label">History</span><div class="chips">
+      <button type="button">What does ICAEW's 1880 Royal Charter say?</button>
+      <button type="button">How was Chartered Accountants' Hall described when it opened in 1893?</button>
+      <button type="button">How did the First World War affect ICAEW and its members?</button>
+      <button type="button">What is the history of women in chartered accountancy?</button>
+      <button type="button">What issues did ICAEW presidents raise in the 1970s?</button>
+      <button type="button">What did chartered accountancy student societies do in the 1980s?</button>
+    </div></div>
   </div>
 
   <div class="controls">
-    <span class="seg" role="radiogroup" aria-label="Search scope">
-      <label><input type="radio" name="mode" value="archive" checked><span>Whole archive</span></label>
-      <label><input type="radio" name="mode" value="documents"><span>Downloaded documents only</span></label>
-    </span>
     <span class="filters" id="filters">
       <select id="ctype" aria-label="Content type"><option value="">All content types</option></select>
       <span>Years</span>
@@ -221,7 +225,7 @@ function fmtDate(iso) {
   // Year-only dates are stored as 1 January
   return (m[2] === '01' && m[3] === '01') ? m[1] : (+m[3]) + ' ' + MONTHS[+m[2] - 1] + ' ' + m[1];
 }
-const mode = () => document.querySelector('input[name=mode]:checked').value;
+const mode = () => 'archive';
 
 function buildSources(data) {
   // One entry per document: cited ones first (in citation order), then the others
@@ -333,7 +337,6 @@ $('examples').addEventListener('click', e => {
   if (e.target.tagName === 'BUTTON') { $('query').value = e.target.textContent; ask(e.target.textContent); }
 });
 
-document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => { $('filters').hidden = mode() !== 'archive'; }));
 
 fetch('/stats').then(r => r.json()).then(d => {
   const n = d.vector_store?.total_documents || 0, c = d.metadata_records || 0;
